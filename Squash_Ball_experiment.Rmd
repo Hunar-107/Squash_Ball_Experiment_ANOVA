@@ -1,0 +1,925 @@
+---
+output:
+  pdf_document:
+    number_sections: true
+geometry: margin=0.8in
+fontsize: 12pt
+header-includes:
+- \usepackage{float}
+- \floatplacement{figure}{H}
+- \floatplacement{table}{H}
+- \usepackage{array}
+- \setlength{\intextsep}{8pt plus 2pt minus 2pt}
+- \setlength{\abovecaptionskip}{4pt}
+---
+
+\setcounter{page}{2}
+
+\begin{center}
+{\LARGE Final Report on Statistical Analysis of Squash Ball Bounce Data \par}
+\vspace{1em}
+{\large Hunarpal Singh Kohli \par}
+\vspace{0.5em}
+{\large December 8, 2026 \par}
+\end{center}
+
+\vspace{1em}
+
+\tableofcontents
+\listoffigures
+\listoftables
+
+```{r setup, echo = FALSE, message = FALSE, warning = FALSE}
+library(knitr)
+library(tidyverse)
+library(emmeans)
+library(pwr)
+opar <- par()
+options(knitr.kable.NA = '')
+options(scipen = 100)
+
+knitr::opts_chunk$set(fig.height = 4, fig.width = 8, echo = FALSE,
+    eval = TRUE, message = FALSE, warning = FALSE, fig.pos = "H")
+```
+
+```{r dataReadIn}
+squash <- read.table("data.csv", header = TRUE, sep = ",")
+names(squash) <- c("Run", "Date", "Time", "Ball", "Grade", "Temp",
+                   "TargetTemp", "SurfaceTemp", "Height")
+
+squash$Grade <- factor(squash$Grade,
+                       levels = c("Double yellow", "Single yellow", "Blue"))
+squash$Temp <- factor(squash$Temp, levels = c("Cold", "Room", "Warm"))
+
+a <- 3
+b <- 3
+v <- a * b
+r <- 12
+n <- nrow(squash)
+
+tempCols <- c("steelblue", "gray50", "tomato")
+
+tempOff <- abs(squash$SurfaceTemp - squash$TargetTemp)
+```
+
+\newpage
+
+# Introduction
+
+## Study description
+
+Anyone who plays squash knows the ball is fairly dead when you first
+start hitting, and it takes a few minutes of rallying before it starts
+bouncing properly. Squash balls also come in different grades, marked by
+colored dots. The double yellow dot is the slowest (least bouncy) ball
+and is what professionals use, the single yellow dot is a bit bouncier,
+and the blue dot is the bounciest and is meant for beginners. We wanted
+to find out how much the grade and the temperature of a squash ball
+affect how high it bounces, and whether temperature affects all grades
+the same way.
+
+Our response variable is the **rebound height** (in inches) of the first
+bounce after the ball is dropped from a fixed height. We had two
+factors:
+
+- **Grade** (factor A, $a = 3$ levels): double yellow dot (DY), single
+  yellow dot (SY), and blue dot (BD).
+- **Temperature** (factor B, $b = 3$ levels): cold (target 5$^\circ$C),
+  room (target 21$^\circ$C), and warm (target 60$^\circ$C). We picked
+  60$^\circ$C so the warm balls would be clearly hotter than room
+  temperature and the effect of heating a ball would be easy to see.
+
+Crossing these gives $v = 3 \times 3 = 9$ treatment combinations, and
+we took $r = 12$ drops on each one (the sample size came from our pilot,
+see Section 2), so $n = 9 \times 12 = 108$ drops in total.
+
+How we collected the data:
+
+- **Balls:** we used 45 balls, 15 of each grade, labeled DY1–DY15,
+  SY1–SY15, and BD1–BD15. Within each grade, balls 1–5 were always used
+  cold, balls 6–10 at room temperature, and balls 11–15 warm. So each
+  treatment combination had its own 5 balls, and its 12 drops were spread
+  over those 5 balls (2 or 3 drops per ball). That way our results are not
+  about one particular ball.
+- **Temperature:** room and warm balls were conditioned in a ball-heating
+  machine set to 21$^\circ$C or 60$^\circ$C, and cold balls were kept in a
+  refrigerator until their surface temperature read 5$^\circ$C (about
+  20 minutes). Right before each drop we checked the ball's surface temperature with an infrared thermometer. Across all `r n` drops the surface temperature was within `r round(max(tempOff), 1)`$^\circ$C of the target, and on average it was off by `r round(mean(tempOff), 2)`$^\circ$C, so the temperature levels came out how we wanted.
+- **Release:** every ball was released by hand from a taped mark 22
+  inches above the floor, straight down with no push or spin, onto the
+  same spot on the same floor. The same person released the ball every
+  time. (Our proposal planned a 1.5 m drop from a clamp, but the clamp
+  was broken, so we switched to the 22-inch hand release in the pilot
+  and kept it for the final experiment.)
+- **Measurement:** rebound height was read off a ruler scale taped next
+  to the drop spot, to the nearest 1/8 inch. We filmed every drop in
+  slo-mo and read the height at the frame where the ball peaked on its
+  first bounce. The same person read the scale every time.
+- **Run order:** the 108 drops were put in a completely random order
+  before we started, and then collected over 4 sessions of 27 drops each
+  (November 21, 24, 27 and 29). We waited about 2 minutes between drops.
+  
+
+## Study design
+
+Table \ref{tab:design} shows the study design.
+
+```{r designTable}
+design <- data.frame(
+  tc = 1:9,
+  Grade = rep(c("Double yellow", "Single yellow", "Blue"), each = 3),
+  Temp = rep(c("Cold", "Room", "Warm"), 3),
+  target = rep(c(5, 21, 60), 3),
+  balls = c("DY1–DY5", "DY6–DY10", "DY11–DY15",
+            "SY1–SY5", "SY6–SY10", "SY11–SY15",
+            "BD1–BD5", "BD6–BD10", "BD11–BD15"),
+  drops = 12)
+
+kable(design, booktabs = TRUE, row.names = FALSE,
+      col.names = c("TC", "Grade", "Temperature",
+                    "Target ($^\\circ$C)", "Balls", "Drops"),
+      escape = FALSE,
+      caption = "\\label{tab:design} Study design. Every drop was from 22 inches; drops were run in a completely random order over 4 sessions.")
+```
+
+\newpage
+
+# Pilot experiment
+
+The pilot's job was to estimate $\sigma^2$, the drop-to-drop noise, so we
+could figure out how many drops we needed per treatment combination. We
+only used **one treatment combination: a double yellow dot ball at room
+temperature**, dropped 20 times with the same setup as above (22-inch
+hand release, ruler read from slo-mo video to the nearest 1/8 inch). We
+used one treatment combination because then there are no grade or
+temperature effects in the data, so all of the spread is just noise.
+The two-way model assumes the same $\sigma^2$ for every treatment
+combination, so one combination is enough to estimate it. Our first
+pilot didn't work the way we wanted. We ran all 9 treatment combinations
+with 3 drops each and pooled all 27 drops into one sample variance,
+which gave $\hat\sigma^2 = 10.41$, mostly from the differences between
+grades and temperatures rather than drop-to-drop noise. The second pilot
+(the one below) fixes this by using just one treatment combination.
+
+```{r pilotData}
+pilot <- data.frame(
+  DropID = 1:20,
+  ReboundHeight = c(5.250, 5.375, 5.250, 5.375, 5.500,
+                    5.250, 5.500, 5.375, 5.375, 5.500,
+                    5.625, 5.375, 5.500, 5.250, 5.500,
+                    5.375, 5.375, 5.625, 5.500, 5.375))
+pilotData <- pilot$ReboundHeight
+```
+
+```{r pilotBox, fig.cap="\\label{fig:pilot} Rebound heights (in) of a double yellow dot ball at room temperature, 20 pilot drops. Each dot is one drop, stacked where drops had the same height", fig.height=3, fig.width=6}
+par(mar = c(4, 1, 1, 1))
+boxplot(pilotData, xlab = "Rebound height (in)", las = 1, ylab = "",
+        col = "gold", ylim = c(5, 6), cex.lab = 1, cex.axis = 1,
+        horizontal = TRUE, xlim = c(0.5, 2.3))
+stripchart(pilotData, method = "stack", offset = 0.4, pch = 19,
+           col = "gray30", add = TRUE, at = 1.25)
+par(mar = opar$mar)
+```
+
+Figure \ref{fig:pilot} shows the 20 pilot drops, one dot per drop. Measuring to the nearest 1/8 inch put a lot of drops at exactly the same height, which is why the dots stack up. They are tightly clustered between `r min(pilotData)` and `r max(pilotData)` inches, with no outliers. Table \ref{tab:pilotStats} has the summary
+statistics.
+
+```{r pilotStats}
+pilotStats <- pilot %>%
+  summarise(
+    n = n(),
+    min = min(ReboundHeight),
+    med = median(ReboundHeight),
+    avg = round(mean(ReboundHeight), 3),
+    stdev = round(sd(ReboundHeight), 3),
+    max = max(ReboundHeight))
+
+kable(pilotStats, booktabs = TRUE, row.names = FALSE,
+      col.names = c("n", "Min", "Median", "Average", "St. Deviation", "Max"),
+      caption = "\\label{tab:pilotStats} Summary statistics for rebound height (in) in the pilot, double yellow dot at room temperature")
+```
+
+```{r pilotUCB}
+nPilot <- length(pilotData)
+s2 <- var(pilotData)
+UCB <- (nPilot - 1) * s2 / qchisq(0.10, df = nPilot - 1)
+```
+
+Since all 20 drops come from the same treatment combination, the sample
+variance is our estimate of $\sigma^2$:
+$\hat\sigma^2 = s^2 =$ `r round(s2, 4)` in$^2$ on `r nPilot - 1` degrees of freedom. Because $(n-1)S^2/\sigma^2 \sim \chi^2_{n-1}$, a 90%
+upper confidence bound for $\sigma^2$ is
+$$\sigma^2 \le \frac{(n-1)s^2}{\chi^2_{0.10,\,n-1}} =
+\frac{`r nPilot - 1` \times `r round(s2, 4)`}{`r round(qchisq(0.10, df = nPilot - 1), 3)`}
+= `r round(UCB, 4)` \text{ in}^2,$$
+where $\chi^2_{0.10,\,n-1}$ is the 10th percentile of the $\chi^2_{19}$
+distribution. We used the UCB in the sample size calculations to be on
+the safe side.
+
+For the sample size we used $\alpha = 0.05$, 80% power, $v = 9$, and the
+effect size $f = \sqrt{\Delta^2/(2v\sigma^2)}$, which is the case where two
+treatment means differ by $\Delta$ and the rest sit halfway between them
+(the hardest case to detect). Table \ref{tab:samplesize} shows the number
+of drops per treatment combination $r$ we'd need for different $\Delta$'s.
+
+```{r sampleSize}
+deltas <- c(0.125, 0.25, 0.5, 1)
+ssTable <- data.frame(Delta = deltas, rUCB = NA, rHat = NA, nUCB = NA)
+
+for(i in 1:length(deltas)){
+  rr <- 2
+  while(pwr.anova.test(k = v, n = rr, f = sqrt(deltas[i]^2 / (2 * v * UCB)),
+                       sig.level = 0.05)$power < 0.80){
+    rr <- rr + 1
+  }
+  ssTable$rUCB[i] <- rr
+  ssTable$nUCB[i] <- v * rr
+
+  rr <- 2
+  while(pwr.anova.test(k = v, n = rr, f = sqrt(deltas[i]^2 / (2 * v * s2)),
+                       sig.level = 0.05)$power < 0.80){
+    rr <- rr + 1
+  }
+  ssTable$rHat[i] <- rr
+}
+
+kable(ssTable, booktabs = TRUE, row.names = FALSE, escape = FALSE,
+      col.names = c("$\\Delta$ (in)", "$r$ using 90\\% UCB",
+                    "$r$ using $\\hat\\sigma^2$", "Total $n$ (UCB)"),
+      caption = "\\label{tab:samplesize} Drops per treatment combination needed for 80\\% power ($\\alpha = 0.05$, $v = 9$)")
+```
+
+Two ticks on the ruler (0.25 in) is the smallest difference we can reliably read, so we used $\Delta = 0.25$. Using the UCB, that needs $r =$ `r ssTable$rUCB[ssTable$Delta == 0.25]` drops per treatment combination, so we chose **$r = 12$**, for a total of $n = 9 \times 12 = 108$ drops.
+
+\newpage
+
+# Exploring the data
+
+Before fitting any model, we looked at the raw data to get a feel for it.
+
+```{r overallStats}
+sumStatsOverall <- squash %>%
+  summarise(
+    n = n(),
+    min = min(Height),
+    med = median(Height),
+    avg = round(mean(Height), 2),
+    stdev = round(sd(Height), 2),
+    max = max(Height))
+
+kable(sumStatsOverall, booktabs = TRUE, row.names = FALSE,
+      col.names = c("n", "Min", "Median", "Average", "St. Deviation", "Max"),
+      caption = "\\label{tab:overall} Summary statistics for rebound height (in), all 108 drops")
+```
+
+Table \ref{tab:overall} gives a quick overall look at the `r n` rebound heights. Mixing all 9 treatment combinations together makes the spread big (`r min(squash$Height)` to `r max(squash$Height)` inches).
+
+Plotting every drop by treatment combination (Figure
+\ref{fig:dataTC}; blue = cold, gray = room, red = warm) shows tight
+bunches sitting at very different heights. Most of the variation in the
+data is between combinations, not within them. The warm groups are clearly the highest
+and also a bit more spread out than the cold and room groups.
+
+```{r dataByTC, fig.cap="\\label{fig:dataTC} All 108 rebound heights (in), split up by treatment combination. Each dot is one drop", fig.height=4, fig.width=8}
+par(mar = c(5.5, 4.2, 1, 1))
+tcLab <- paste0(c("DY", "SY", "BD"), "\n", rep(levels(squash$Temp), each = 3)) # textbook
+tcOrder <- interaction(squash$Grade, squash$Temp, lex.order = FALSE)
+stripchart(Height ~ tcOrder, data = squash, vertical = TRUE,
+           method = "jitter", jitter = 0.15, pch = 19, las = 1,
+           col = rep(tempCols, each = 3), group.names = rep("", 9),
+           ylab = "Rebound height (in)", xlab = "", ylim = c(4, 15))
+axis(1, at = 1:9, labels = tcLab, padj = 0.5, tick = FALSE)
+abline(v = c(3.5, 6.5), lty = 3, col = "gray60")
+par(opar)
+```
+
+Looking at each factor on its own (Figure \ref{fig:dataGrade}), the
+grade boxes are really wide because each one mixes cold, room and warm
+drops. Even so, the boxes move up as we go from double yellow to single
+yellow to blue. For temperature, the warm balls bounce way higher than
+the cold or room ones, while the jump from cold to room is much smaller.
+
+```{r dataByGrade, fig.cap="\\label{fig:dataGrade} Rebound height (in) by type of ball (left) and by temperature (right)", fig.height=3.4, fig.width=8}
+par(mfrow = c(1, 2), mar = c(4.2, 4.2, 1, 1))
+boxplot(Height ~ Grade, data = squash, names = c("DY", "SY", "BD"),
+        col = c("gold", "khaki1", "steelblue1"), las = 1,
+        xlab = "Type of ball (grade)", ylab = "Rebound height (in)", ylim = c(4, 15))
+boxplot(Height ~ Temp, data = squash, col = tempCols,
+        las = 1, xlab = "Temperature", ylab = "Rebound height (in)", ylim = c(4, 15))
+par(opar)
+```
+
+We also broke it down to the 45 individual balls, each dropped 2 or 3
+times (Figure \ref{fig:dataBall}). The drops from the same ball are close
+together, and the balls in the same treatment combination look about the
+same as each other, so no single ball stands out as being way bouncier
+or deader than the rest.
+
+```{r dataByBall, fig.cap="\\label{fig:dataBall} Rebound height (in) for each of the 45 individual balls, grouped by grade and temperature. Each dot is one drop", fig.height=4, fig.width=8}
+par(mar = c(4.2, 4.2, 1, 1))
+ballOrder <- c(paste0("DY", 1:15), paste0("SY", 1:15), paste0("BD", 1:15))
+squash$BallF <- factor(squash$Ball, levels = ballOrder)
+plot(as.numeric(squash$BallF), squash$Height, pch = 19, las = 1,
+     col = tempCols[as.numeric(squash$Temp)], xaxt = "n",
+     xlab = "Ball (DY1-DY15, then SY1-SY15, then BD1-BD15)",
+     ylab = "Rebound height (in)", ylim = c(4, 15))
+axis(1, at = c(8, 23, 38), labels = c("Double yellow", "Single yellow", "Blue"), tick = FALSE)
+abline(v = c(15.5, 30.5), lty = 2, col = "gray50")
+legend("topleft", legend = levels(squash$Temp), col = tempCols, pch = 19, # textbook
+       cex = 0.8, bty = "n")
+par(opar)
+```
+
+Finally, we plotted the drops in the order we ran them (Figure
+\ref{fig:dataRun}). Since the order was random, the three temperatures
+are mixed together all the way through, and the heights don't drift up
+or down over the four sessions. So nothing about the session or time of
+day seems to be messing with the results.
+
+```{r dataByRun, fig.cap="\\label{fig:dataRun} Rebound height (in) in the order the drops were run, colored by temperature. Dotted lines separate the four sessions", fig.height=3.6, fig.width=8}
+par(mar = c(4.2, 4.2, 1, 1))
+plot(squash$Run, squash$Height, pch = 19, las = 1,
+     col = tempCols[as.numeric(squash$Temp)],
+     xlab = "Run order", ylab = "Rebound height (in)", ylim = c(4, 15))
+abline(v = c(27.5, 54.5, 81.5), lty = 3, col = "gray60")
+legend("topleft", legend = levels(squash$Temp), col = tempCols, pch = 19, # textbook
+       cex = 0.8, bty = "n", horiz = TRUE)
+par(opar)
+```
+
+\newpage
+
+# Statistical methods
+
+## Model
+
+We used the two-way complete model:
+$$Y_{ijt} = \mu + \alpha_i + \beta_j + (\alpha\beta)_{ij} + \epsilon_{ijt},
+\qquad \epsilon_{ijt} \sim N(0, \sigma^2) \text{ independent,}$$
+for $i = 1, 2, 3$, $j = 1, 2, 3$, $t = 1, \ldots, 12$, where
+
+- $Y_{ijt}$ is the rebound height (in) of the $t$th drop at grade $i$
+  and temperature $j$.
+- $\mu$ is the overall mean rebound height.
+- $\alpha_i$ is the effect of grade $i$ (1 = double yellow, 2 = single
+  yellow, 3 = blue).
+- $\beta_j$ is the effect of temperature $j$ (1 = cold, 2 = room,
+  3 = warm).
+- $(\alpha\beta)_{ij}$ is the interaction effect of grade $i$ and
+  temperature $j$.
+- $\epsilon_{ijt}$ is the random error (drop-to-drop and ball-to-ball
+  noise).
+
+The assumptions are that the errors are independent, normally
+distributed, and have the same variance $\sigma^2$ for every treatment
+combination. We check these using the standardized residuals
+$$z_{ijt} = \frac{\hat\epsilon_{ijt}}{\sqrt{\frac{1}{n-1}\,ssE}},$$
+where
+
+- $\hat\epsilon_{ijt} = y_{ijt} - \bar y_{ij.}$ is the residual of the
+  $t$th drop at grade $i$ and temperature $j$ (how far that drop is from
+  its treatment combination's average),
+- $ssE$ is the error sum of squares from the ANOVA table, and
+- $n = 108$ is the total number of drops.
+
+If the model is right, the $z_{ijt}$'s should look like a random sample
+from $N(0, 1)$. We plot them against the fitted values (to check the form
+of the model), against each factor, and against run order (for
+independence), and we make a normal probability (Q-Q) plot for
+normality. Since the $z_{ijt}$'s should be roughly $N(0, 1)$, about 68% of
+them should be between $-1$ and $1$, about 95% between $-2$ and $2$, and
+about 99.7% between $-3$ and $3$. A drop with $|z_{ijt}| > 3$ is treated as
+a potential outlier, and in that case we redo the analysis without it
+(Appendix A).
+
+For equal variances we use the rule of thumb from class: calculate the
+sample variance $s_{ij}^2$ for each treatment combination, and if
+$\max s_{ij}^2 / \min s_{ij}^2 > 3$, the variances are likely to be
+different. If that happens, we estimate $q$ in
+$\sigma_{ij}^2 = k\left(\mu + \alpha_i + \beta_j + (\alpha\beta)_{ij}\right)^q$ by fitting a straight line to
+$\ln(s_{ij}^2)$ vs $\ln(\bar y_{ij.})$, transform the data to
+$y_{ijt}^{\,1 - q/2}$, and reanalyze.
+
+## Hypotheses
+
+We test the interaction first, because if it is significant then the
+main effects are averages that hide what is really going on.
+
+**1. Interaction** (is the effect of temperature the same for every grade?)
+$$
+\begin{aligned}
+H_0^{AB}&:\ (\alpha\beta)_{ij} - (\alpha\beta)_{iq} - (\alpha\beta)_{sj} + (\alpha\beta)_{sq} = 0 \quad \text{for all } i \neq s,\ j \neq q\\
+H_a^{AB}&:\ \text{at least one of these is not } 0\\
+F &= \frac{msAB}{msE} \sim F_{(a-1)(b-1),\,n-v} = F_{4,\,99}
+\end{aligned}
+$$
+
+**2. Grade** (does the type of ball matter, averaged over temperature?)
+$$
+\begin{aligned}
+H_0^{A}&:\ \alpha_1^* = \alpha_2^* = \alpha_3^*\\
+H_a^{A}&:\ \text{at least two of the } \alpha_i^* \text{ differ}\\
+F &= \frac{msA}{msE} \sim F_{a-1,\,n-v} = F_{2,\,99}
+\end{aligned}
+$$
+
+**3. Temperature** (does temperature matter, averaged over grade?)
+$$
+\begin{aligned}
+H_0^{B}&:\ \beta_1^* = \beta_2^* = \beta_3^*\\
+H_a^{B}&:\ \text{at least two of the } \beta_j^* \text{ differ}\\
+F &= \frac{msB}{msE} \sim F_{b-1,\,n-v} = F_{2,\,99}
+\end{aligned}
+$$
+
+Under $H_0$, each statistic has the $F$ distribution shown, and each test is done at $\alpha = 0.05$. Here
+$\alpha_i^* = \alpha_i + \frac{1}{b}\sum_{j}(\alpha\beta)_{ij}$ is the
+effect of grade $i$ averaged over the three temperatures, and
+$\beta_j^* = \beta_j + \frac{1}{a}\sum_{i}(\alpha\beta)_{ij}$ is the
+effect of temperature $j$ averaged over the three grades.
+
+## Planned comparisons
+
+All of our comparisons are written in terms of the parameters of the
+two-way model we fit. We use:
+
+- **Individual 95% confidence intervals for the mean of each treatment
+  combination, $\mu + \alpha_i + \beta_j + (\alpha\beta)_{ij}$:**
+  $$\bar y_{ij.} \pm t_{n-v,\,0.025}\sqrt{\frac{msE}{r}}.$$
+- **Tukey's method for the grade main effects** (all 3 pairwise
+  comparisons $\alpha_i^* - \alpha_s^*$) at a simultaneous 95% confidence
+  level. Each grade average $\bar y_{i..}$ is over $br = 36$ drops, so
+  $$(\bar y_{i..} - \bar y_{s..}) \pm \frac{q_{a,\,n-v,\,0.05}}{\sqrt 2}
+  \sqrt{msE\left(\frac{2}{br}\right)}.$$
+- **Tukey's method for the temperature main effects** (all 3 pairwise
+  comparisons $\beta_j^* - \beta_q^*$) at a simultaneous 95% confidence
+  level. Each temperature average $\bar y_{.j.}$ is over $ar = 36$ drops,
+  so
+  $$(\bar y_{.j.} - \bar y_{.q.}) \pm \frac{q_{b,\,n-v,\,0.05}}{\sqrt 2}
+  \sqrt{msE\left(\frac{2}{ar}\right)}.$$
+
+We use Tukey because we want every pairwise comparison within each factor,
+and for a balanced design Tukey gives the shortest intervals for all
+pairwise comparisons. If
+the interaction turns out to be significant, the main effects are
+averages over the other factor, so we'll only trust them if the
+interaction plot shows the ordering of the levels stays the same (the
+lines don't cross).
+
+\newpage
+
+# Results
+
+```{r model}
+model <- aov(Height ~ Grade + Temp + Grade:Temp, data = squash)
+aovTab <- anova(model)
+msE <- aovTab[4, 3]
+aovF <- aovTab[1:3, 4]
+z <- resid(model) / sqrt(sum(resid(model)^2) / (n - 1))
+squash$z <- z
+outliers <- squash[abs(squash$z) > 3, ]
+```
+
+## Checking the model assumptions
+
+```{r residPlots, fig.cap="\\label{fig:resid} Standardized residuals vs fitted values, grade, temperature and run order, and the normal Q-Q plot", fig.height=6, fig.width=8}
+par(mfrow = c(2, 3), mar = c(4.2, 4.2, 1.5, 1))
+plot(fitted(model), z, xlab = "Fitted values (in)", # textbook
+     ylab = "Standardized residuals", ylim = c(-4, 4), las = 1, pch = 19,
+     col = tempCols[as.numeric(squash$Temp)])
+abline(h = 0, col = "gray50"); abline(h = c(-3, 3), lty = 2, col = "gray60")
+plot(jitter(as.numeric(squash$Grade), 0.5), z, xaxt = "n", xlab = "Grade",
+     ylab = "Standardized residuals", ylim = c(-4, 4), las = 1, pch = 19)
+axis(1, at = 1:3, labels = c("DY", "SY", "BD"))
+abline(h = 0, col = "gray50"); abline(h = c(-3, 3), lty = 2, col = "gray60")
+plot(jitter(as.numeric(squash$Temp), 0.5), z, xaxt = "n", xlab = "Temperature",
+     ylab = "Standardized residuals", ylim = c(-4, 4), las = 1, pch = 19)
+axis(1, at = 1:3, labels = levels(squash$Temp)) # textbook
+abline(h = 0, col = "gray50"); abline(h = c(-3, 3), lty = 2, col = "gray60")
+plot(squash$Run, z, xlab = "Run order", ylab = "Standardized residuals",
+     ylim = c(-4, 4), las = 1, pch = 19)
+abline(h = 0, col = "gray50"); abline(h = c(-3, 3), lty = 2, col = "gray60")
+abline(v = c(27.5, 54.5, 81.5), lty = 3, col = "gray60")
+qqnorm(z, main = "", las = 1, pch = 19); qqline(z)
+par(opar)
+```
+
+```{r residByTC, fig.cap="\\label{fig:residTC} Standardized residuals for each of the 9 treatment combinations", fig.height=3.8, fig.width=8}
+par(mar = c(5.5, 4.2, 1, 1))
+stripchart(z ~ tcOrder, data = squash, vertical = TRUE, method = "jitter",
+           jitter = 0.15, pch = 19, las = 1, col = rep(tempCols, each = 3),
+           group.names = rep("", 9), ylim = c(-4, 4),
+           ylab = "Standardized residuals", xlab = "")
+axis(1, at = 1:9, labels = tcLab, padj = 0.5, tick = FALSE)
+abline(h = 0, col = "gray50"); abline(h = c(-3, 3), lty = 2, col = "gray60")
+abline(v = c(3.5, 6.5), lty = 3, col = "gray60")
+par(opar)
+```
+
+```{r varRatio}
+tcStats <- squash %>% group_by(Temp, Grade) %>%
+  summarise(ybar = mean(Height), s2 = var(Height), sd = sd(Height))
+varRatio <- max(tcStats$s2) / min(tcStats$s2)
+within1 <- round(100 * mean(abs(z) < 1), 1)
+within2 <- round(100 * mean(abs(z) < 2), 1)
+within3 <- round(100 * mean(abs(z) < 3), 1)
+
+outTCHeights <- squash$Height[squash$Grade == "Double yellow" & squash$Temp == "Warm" &
+                                abs(squash$z) <= 3]
+```
+
+Figure \ref{fig:resid} shows the residual plots. In the plot against the
+fitted values (colored by temperature: blue = cold, gray = room, red =
+warm) the residuals are centered around 0 with no curved pattern. The
+warm balls (the three groups on the right) are a little more spread out
+than the cold and room ones. The ratio of the largest to smallest
+treatment combination variance is `r round(varRatio, 2)`, which is a bit above 3. From class, when the $r$'s are all equal, the significance
+levels and confidence levels stay close to what they're supposed to be
+unless one variance is considerably larger than the others, and the
+ratio can go over 3 even when the assumptions are fine. Our design is
+balanced ($r = 12$ everywhere) and no single variance sticks out a lot,
+so we kept the analysis in inches. As a check we also transformed the
+data the way we learned in class and reran everything (Appendix A). The
+transformation brings the ratio under 3 and gives the same conclusions.
+
+To check the equal variance assumption one combination at a time, we
+also split the standardized residuals up by all 9 treatment combinations
+(Figure \ref{fig:residTC}). Every combination is centered at 0, and most of the
+residuals are between $-2$ and $2$. The three warm combinations (red) are
+a little more spread out than the others, which is the same thing the
+variance ratio picked up, but none of them is wildly different. The one
+point above 3 is the potential outlier discussed below.
+
+Independence looks fine: the plot against run order shows no trend
+within or across the four sessions (dotted lines separate the sessions).
+The normal Q-Q plot is close to a straight line. Also, `r within1`% of the standardized residuals are between $-1$ and $1$, `r within2`% are between $-2$ and $2$, and `r within3`% are between $-3$ and $3$, which is close to the 68%, 95% and 99.7% we'd expect from
+$N(0, 1)$. So normality is reasonable (and the tests are fairly robust to
+non-normality anyway). The little "steps" in the plots are because heights were
+recorded to the nearest 1/8 inch.
+
+There was **`r nrow(outliers)` potential outlier** with $|z| > 3$: run `r outliers$Run[1]` (ball `r outliers$Ball[1]`, `r outliers$Grade[1]` / `r outliers$Temp[1]`), which bounced `r outliers$Height[1]` inches with $z =$ `r round(outliers$z[1], 2)`. Its surface temperature (`r outliers$SurfaceTemp[1]`$^\circ$C) was right on target, and it's only about half an inch above the highest of the other double yellow / warm drops (`r max(outTCHeights)` in). We had no reason to think it was a mistake and kept it in. Appendix A repeats the analysis without it.
+
+## ANOVA
+
+```{r anovaTable}
+anovaTab <- data.frame(
+  Source = c("Grade", "Temperature", "Grade x Temperature", "Error"),
+  df = aovTab[, 1],
+  SS = round(aovTab[, 2], 3),
+  MS = round(aovTab[, 3], 4),
+  F = round(aovTab[, 4], 2),
+  p = round(aovTab[, 5], 4))
+
+kable(anovaTab, booktabs = TRUE, row.names = FALSE,
+      col.names = c("Source", "df", "Sum of squares", "Mean square",
+                    "F", "p-value"),
+      caption = "\\label{tab:anova} Two-way ANOVA table for rebound height (in). A p-value of 0 means p < 0.0001.")
+```
+
+Table \ref{tab:anova} is the ANOVA table. Our estimate of the error
+variance is $msE =$ `r round(msE, 4)` in$^2$ (a typical drop is about `r round(sqrt(msE), 1)` inches off its treatment combination's mean).
+
+- **Interaction:** $F =$ `r round(aovF[3], 2)` on (`r (a - 1) * (b - 1)`, `r n - v`) df, p < 0.0001. We
+  reject $H_0^{AB}$, so there **is** a significant interaction between
+  grade and temperature. The effect of temperature on rebound height
+  depends on the grade of the ball.
+- **Grade** ($F =$ `r round(aovF[1], 2)`) and **temperature** ($F =$ `r round(aovF[2], 2)`) are both highly significant (p < 0.0001).
+  Temperature has by far the biggest sum of squares, so it explains most
+  of the variation in rebound height. Because the interaction is
+  significant, we check the interaction plot below before trusting the
+  main effects.
+
+## Interaction plot
+
+```{r interactionPlot, fig.cap="\\label{fig:interaction} Interaction plot: mean rebound height (in) vs temperature, by grade", fig.height=4, fig.width=6.5}
+par(mar = c(4.2, 4.2, 1, 1))
+interaction.plot(squash$Temp, squash$Grade, squash$Height,
+                 type = "b", pch = c(19, 17, 15),
+                 col = c("goldenrod3", "darkorange", "steelblue"),
+                 lty = 1, lwd = 2, las = 1, ylim = c(4, 15),
+                 xlab = "Temperature", ylab = "Mean rebound height (in)",
+                 legend = FALSE)
+legend("topleft", legend = rev(levels(squash$Grade)), title = "Grade", # textbook
+       col = rev(c("goldenrod3", "darkorange", "steelblue")),
+       pch = rev(c(19, 17, 15)), lwd = 2, bty = "o")
+par(opar)
+```
+
+```{r gains}
+dyGain <- tcStats$ybar[7] - tcStats$ybar[4]
+bdGain <- tcStats$ybar[9] - tcStats$ybar[6]
+```
+
+Figure \ref{fig:interaction} is the interaction plot. The order of the
+grades never changes: blue is always the bounciest and double yellow is
+always the least bouncy. But the lines are not parallel. Going from room to warm, double yellow gains about `r round(dyGain, 1)` inches while blue gains about `r round(bdGain, 1)` inches, so the gap between the grades gets bigger when the balls are warm. That is what the significant interaction is picking up.
+
+The lines never cross. Blue > single yellow > double yellow at every
+temperature, and warm > room > cold for every grade. So the interaction
+changes the size of the differences but not their direction. That means
+the main effects (averaging over the other factor) are still meaningful,
+and it makes sense to compare the grades and the temperatures with Tukey
+in the next sections.
+
+## Means and 95% confidence intervals for each treatment combination
+
+```{r tcMeans}
+emmTC <- emmeans(model, ~ Grade * Temp)
+tcCI <- as.data.frame(confint(emmTC, level = 0.95)) # textbook
+tcTable <- data.frame(
+  Grade = tcCI$Grade,
+  Temp = tcCI$Temp,
+  n = r,
+  mean = round(tcCI$emmean, 3),
+  sd = round(tcStats$sd, 3),
+  lower = round(tcCI$lower.CL, 3),
+  upper = round(tcCI$upper.CL, 3))
+
+kable(tcTable, booktabs = TRUE, row.names = FALSE,
+      col.names = c("Grade", "Temperature", "n", "Average", "St. Deviation",
+                    "Lower 95% CL", "Upper 95% CL"),
+      caption = "\\label{tab:tcCI} Average rebound height (in) and individual 95\\% confidence intervals for each treatment combination")
+```
+
+```{r ciHalfWidth}
+halfWidth <- qt(0.025, n - v, lower.tail = FALSE) * sqrt(msE / r)
+```
+
+Table \ref{tab:tcCI} gives the average rebound height and a 95% CI for
+the true mean of each treatment combination,
+$\mu + \alpha_i + \beta_j + (\alpha\beta)_{ij}$, which is estimated by
+$\bar y_{ij.}$. Each interval is
+$\bar y_{ij.} \pm t_{99,\,0.025}\sqrt{msE/12} = \bar y_{ij.} \pm$ `r round(halfWidth, 3)` inches. For example, we're 95% confident that the true mean rebound height of a warm blue dot ball dropped from 22 inches is between `r round(tcCI$lower.CL[9], 2)` and `r round(tcCI$upper.CL[9], 2)` inches, compared to between `r round(tcCI$lower.CL[1], 3)` and `r round(tcCI$upper.CL[1], 3)` inches for a cold double yellow dot ball. None of the 9 intervals overlap.
+
+```{r tcPlot, fig.cap="\\label{fig:tcCI} Average rebound height (in) with 95\\% confidence intervals for each treatment combination", fig.height=3.6, fig.width=7}
+ggplot(tcTable, aes(x = Temp, y = mean, color = Grade, group = Grade)) +
+  geom_point(size = 2.5, position = position_dodge(width = 0.35)) +
+  geom_errorbar(aes(ymin = lower, ymax = upper), width = 0.25,
+                position = position_dodge(width = 0.35)) +
+  geom_line(position = position_dodge(width = 0.35), alpha = 0.5) +
+  scale_color_manual(values = c("goldenrod3", "darkorange", "steelblue")) +
+  labs(x = "Temperature", y = "Rebound height (in)", color = "Grade") +
+  theme_bw(base_size = 12)
+```
+
+Figure \ref{fig:tcCI} shows the same thing as a plot. The intervals are
+very short (about $\pm$ `r round(halfWidth, 2)` in) compared with the
+differences between treatment combinations, which is why they look like
+dots.
+
+## Tukey comparisons for the grade and temperature main effects
+
+```{r tukey}
+gradeTukey <- summary(contrast(emmeans(model, ~ Grade), method = "pairwise"),
+                           infer = c(T, T), level = 0.95)
+tempTukey <- summary(contrast(emmeans(model, ~ Temp), method = "pairwise"),
+                          infer = c(T, T), level = 0.95)
+msdMain <- qtukey(0.05, 3, n - v, lower.tail = FALSE) / sqrt(2) * sqrt(msE * 2 / 36)
+
+gradeMeans <- squash %>% group_by(Grade) %>% summarise(avg = mean(Height))
+tempMeans <- squash %>% group_by(Temp) %>% summarise(avg = mean(Height))
+```
+
+We used Tukey's method separately for the grade main effects
+($\alpha_i^* - \alpha_s^*$) and the temperature main effects
+($\beta_j^* - \beta_q^*$), each at a simultaneous 95% confidence level.
+Both factors have 3 levels and each level's average is over 36 drops, so
+both use the same minimum significant difference:
+$$\frac{q_{3,\,99,\,0.05}}{\sqrt 2}\sqrt{msE\left(\frac{2}{36}\right)} =
+\frac{`r round(qtukey(0.05, 3, n - v, lower.tail = FALSE), 3)`}{\sqrt 2}\sqrt{`r round(msE, 4)`\left(\frac{2}{36}\right)} =
+`r round(msdMain, 3)` \text{ inches}.$$
+
+```{r tukeyGradeTable}
+kable(data.frame(Comparison = gradeTukey$contrast,
+                 Difference = round(gradeTukey$estimate, 3),
+                 Lower = round(gradeTukey$lower.CL, 3),
+                 Upper = round(gradeTukey$upper.CL, 3),
+                 p = round(gradeTukey$p.value, 4)),
+      booktabs = TRUE, row.names = FALSE,
+      col.names = c("Comparison", "Difference (in)", "Lower", "Upper", "Tukey p-value"),
+      caption = "\\label{tab:tukeyGrade} Tukey simultaneous 95\\% confidence intervals for the grade main effects, $\\alpha_i^* - \\alpha_s^*$ (averaged over temperature). A p-value of 0 means p < 0.0001.")
+```
+
+```{r tukeyTempTable}
+kable(data.frame(Comparison = tempTukey$contrast,
+                 Difference = round(tempTukey$estimate, 3),
+                 Lower = round(tempTukey$lower.CL, 3),
+                 Upper = round(tempTukey$upper.CL, 3),
+                 p = round(tempTukey$p.value, 4)),
+      booktabs = TRUE, row.names = FALSE,
+      col.names = c("Comparison", "Difference (in)", "Lower", "Upper", "Tukey p-value"),
+      caption = "\\label{tab:tukeyTemp} Tukey simultaneous 95\\% confidence intervals for the temperature main effects, $\\beta_j^* - \\beta_q^*$ (averaged over grade). A p-value of 0 means p < 0.0001.")
+```
+
+What Tables \ref{tab:tukeyGrade} and \ref{tab:tukeyTemp} tell us:
+
+- **Grade:** averaged over the three temperatures, all three grades are
+  significantly different from each other (none of the intervals contain
+  0). Blue bounces the highest (`r round(gradeMeans$avg[3], 2)` in on average), then single yellow (`r round(gradeMeans$avg[2], 2)` in), then double yellow (`r round(gradeMeans$avg[1], 2)` in). Blue bounces about `r round(gradeMeans$avg[3] - gradeMeans$avg[1], 2)` in higher than double yellow.
+- **Temperature:** averaged over the three grades, all three temperatures
+  are significantly different too, with warm > room > cold. The cold-to-room increase is small (about `r round(tempMeans$avg[2] - tempMeans$avg[1], 2)` in), but room-to-warm is huge (about `r round(tempMeans$avg[3] - tempMeans$avg[2], 1)` in). A ball warmed to 60$^\circ$C bounces about `r round(tempMeans$avg[3] / tempMeans$avg[2], 1)` times as high as one at room temperature.
+
+Since the interaction plot (Figure \ref{fig:interaction}) showed the same
+order at every level, these averaged comparisons match what happens at
+each individual temperature and grade. The interaction just means the
+gaps between the grades are bigger when the balls are warm.
+
+## How did our pilot estimate of $\sigma^2$ hold up? {#pilotcheck}
+
+Our $msE$ (`r round(msE, 4)`) came out bigger than the pilot's UCB (`r round(UCB, 4)`). Even for the exact combination we used in the pilot (double yellow at room temperature), the `r r` final drops had a variance of `r round(tcStats$s2[4], 4)`, compared to `r round(s2, 4)` for the 20 pilot drops. So the final drops were just noisier than the pilot drops. Our
+best guess is that this comes from how the pilot was run: all 20 drops
+were done back to back in one sitting, while in the final experiment
+each drop was conditioned separately, in a random order, over four
+different days. On top of that, the warm combinations had the biggest
+variances, and the pilot didn't include a warm ball at all. This didn't
+end up mattering for our conclusions, because the real differences
+between treatment combinations were much bigger than the 0.25 inches we
+planned for, but if we did this again we would run
+the pilot the same way as the real experiment (conditioning each drop
+separately, in a random order, over more than one day) and include the
+warm temperature, to get a more realistic $\sigma^2$.
+
+\newpage
+
+# Conclusions
+
+Both the grade of a squash ball and its temperature make a big
+difference to how high it bounces. The blue dot ball always bounced the
+highest, the single yellow dot was in the middle, and the double yellow
+dot bounced the lowest, which matches how the manufacturers rank them.
+This was true whether the balls were cold, at room temperature or warm.
+
+Temperature mattered even more than grade. A cold ball bounced a little
+lower than a room temperature ball, but a ball heated to 60$^\circ$C bounced roughly twice
+as high as one at room temperature. This fits with players warming the ball up before a match.
+
+Temperature and grade also work together: warming a ball helps every
+grade, but it adds more height to the bouncier balls, so the difference
+between the grades is bigger when the balls are warm than when they are
+cold.
+
+What we recommend: if you are a beginner and the ball feels dead, a
+bouncier grade (blue or single yellow) will make rallies a lot easier,
+but whatever ball you use, warm it up before you start playing for real.
+Since a cold double yellow ball barely bounces, advanced players
+practicing in a cold court should expect a much slower game and spend
+extra time warming the ball up. For anyone repeating this experiment,
+we'd suggest running the pilot the same way as the real experiment, over
+more than one day and at more than one temperature, since our pilot
+made the drops look less noisy than they really were.
+
+## Limitations
+
+- **Measurement precision:** we read every rebound height off a ruler in
+  slo-mo video, to the nearest 1/8 inch (0.125 in). So each height we
+  recorded could be off by up to about 1/16 inch, and we can't see
+  differences smaller than one tick. This is also why the residual plots
+  have little "steps" in them. It's the reason we picked
+  $\Delta = 0.25$ in (two ticks) as the smallest difference we cared
+  about.
+- **Hand release:** the clamp we planned to use was broken, so every ball
+  was dropped by hand from a taped mark 22 inches up. The same person did
+  every drop and tried to let go straight down with no push or spin, but
+  a hand can't be perfectly consistent, so tiny differences in the release
+  height or a little spin add some noise to the heights.
+- **Reusing balls:** we used 5 balls per treatment combination, so each
+  ball was dropped 2 or 3 times instead of using a brand new ball for
+  every drop. The pilot's 20 drops were all on a single ball, which is
+  part of why it underestimated $\sigma^2$ (Section \ref{pilotcheck}).
+
+\newpage
+
+# Appendix A
+
+## Analysis without the outlier
+
+```{r noOutlier}
+squashNO <- squash[abs(squash$z) <= 3, ]
+modelNO <- aov(Height ~ Grade + Temp + Grade:Temp, data = squashNO)
+aovTabNO <- anova(modelNO)
+msENO <- aovTabNO[4, 3]
+dyWarmNO <- squashNO$Height[squashNO$Grade == "Double yellow" & squashNO$Temp == "Warm"]
+
+anovaNO <- data.frame(
+  Source = c("Grade", "Temperature", "Grade x Temperature", "Error"),
+  df = aovTabNO[, 1],
+  SS = round(aovTabNO[, 2], 3),
+  MS = round(aovTabNO[, 3], 4),
+  F = round(aovTabNO[, 4], 2),
+  p = round(aovTabNO[, 5], 4))
+
+kable(anovaNO, booktabs = TRUE, row.names = FALSE,
+      col.names = c("Source", "df", "Sum of squares", "Mean square", "F", "p-value"),
+      caption = "\\label{tab:anovaNO} Two-way ANOVA table for rebound height (in) without the outlier. A p-value of 0 means p < 0.0001.")
+
+gradeTukeyNO <- summary(contrast(emmeans(modelNO, ~ Grade), method = "pairwise"),
+                             infer = c(T, T), level = 0.95)
+tempTukeyNO <- summary(contrast(emmeans(modelNO, ~ Temp), method = "pairwise"),
+                            infer = c(T, T), level = 0.95)
+```
+
+```{r tukeyNOTable}
+kable(data.frame(Comparison = gradeTukeyNO$contrast,
+                 Difference = round(gradeTukeyNO$estimate, 3),
+                 Lower = round(gradeTukeyNO$lower.CL, 3),
+                 Upper = round(gradeTukeyNO$upper.CL, 3),
+                 p = round(gradeTukeyNO$p.value, 4)),
+      booktabs = TRUE, row.names = FALSE,
+      col.names = c("Comparison", "Difference (in)", "Lower", "Upper", "Tukey p-value"),
+      caption = "\\label{tab:tukeyNOgrade} Tukey simultaneous 95\\% confidence intervals for the grade main effects, without the outlier. A p-value of 0 means p < 0.0001.")
+
+kable(data.frame(Comparison = tempTukeyNO$contrast,
+                 Difference = round(tempTukeyNO$estimate, 3),
+                 Lower = round(tempTukeyNO$lower.CL, 3),
+                 Upper = round(tempTukeyNO$upper.CL, 3),
+                 p = round(tempTukeyNO$p.value, 4)),
+      booktabs = TRUE, row.names = FALSE,
+      col.names = c("Comparison", "Difference (in)", "Lower", "Upper", "Tukey p-value"),
+      caption = "\\label{tab:tukeyNOtemp} Tukey simultaneous 95\\% confidence intervals for the temperature main effects, without the outlier. A p-value of 0 means p < 0.0001.")
+```
+
+The only potential outlier was run `r outliers$Run[1]` (`r outliers$Ball[1]`, `r outliers$Grade[1]` / `r outliers$Temp[1]`, `r outliers$Height[1]` in). Table \ref{tab:anovaNO} is the ANOVA without it. The $msE$ drops a little, from `r round(msE, 4)` to `r round(msENO, 4)`, and the double yellow / warm average goes from `r round(tcStats$ybar[7], 3)` to `r round(mean(dyWarmNO), 3)` inches. The
+interaction and both main effects are still significant (p < 0.0001),
+and all `r sum(gradeTukeyNO$p.value < 0.05) + sum(tempTukeyNO$p.value < 0.05)` Tukey main-effect comparisons (3 for grade, 3
+for temperature, Tables \ref{tab:tukeyNOgrade} and \ref{tab:tukeyNOtemp}) are still significant, with the same order as before
+(blue > single yellow > double yellow, and warm > room > cold). So
+removing the outlier doesn't change any of our conclusions.
+
+## Analysis with a variance-stabilizing transformation
+
+```{r transform}
+forq <- lm(log(s2) ~ log(ybar), data = tcStats)
+qHat <- summary(forq)$coefficients[2, 1]
+
+squash$HeightT <- squash$Height^(1 - qHat / 2)
+modelT <- aov(HeightT ~ Grade + Temp + Grade:Temp, data = squash)
+aovTabT <- anova(modelT)
+tcVarT <- squash %>% group_by(Temp, Grade) %>% summarise(s2 = var(HeightT))
+varRatioT <- max(tcVarT$s2) / min(tcVarT$s2)
+
+anovaT <- data.frame(
+  Source = c("Grade", "Temperature", "Grade x Temperature", "Error"),
+  df = aovTabT[, 1],
+  SS = round(aovTabT[, 2], 4),
+  MS = round(aovTabT[, 3], 5),
+  F = round(aovTabT[, 4], 2),
+  p = round(aovTabT[, 5], 4))
+
+kable(anovaT, booktabs = TRUE, row.names = FALSE,
+      col.names = c("Source", "df", "Sum of squares", "Mean square", "F", "p-value"),
+      caption = "\\label{tab:anovaT} Two-way ANOVA table for the transformed rebound height. A p-value of 0 means p < 0.0001.")
+
+gradeTukeyT <- summary(contrast(emmeans(modelT, ~ Grade), method = "pairwise"),
+                            infer = c(T, T), level = 0.95)
+tempTukeyT <- summary(contrast(emmeans(modelT, ~ Temp), method = "pairwise"),
+                           infer = c(T, T), level = 0.95)
+```
+
+Because the variance ratio was a bit over 3, we tried the transformation
+from class. Fitting a straight line to $\ln(s_{ij}^2)$ vs
+$\ln(\bar y_{ij.})$ for the 9 treatment combinations gives a slope of
+$\hat q =$ `r round(qHat, 2)`, so we transformed each rebound height to $y_{ijt}^{\,1 - \hat q/2} = y_{ijt}^{\,`r round(1 - qHat / 2, 2)`}$ and reran the analysis. On the transformed scale the variance ratio is `r round(varRatioT, 2)`, which is under 3. Table \ref{tab:anovaT} shows the
+interaction and both main effects are still significant (p < 0.0001), and
+all `r sum(gradeTukeyT$p.value < 0.05) + sum(tempTukeyT$p.value < 0.05)` Tukey main-effect comparisons are significant (Tables \ref{tab:tukeyTgrade} and \ref{tab:tukeyTtemp}), with the same
+ordering (blue > single yellow > double yellow, and warm > room > cold).
+So the transformation doesn't change any of our conclusions, and we
+kept the main analysis in inches because it's easier to interpret.
+
+```{r tukeyTTable}
+kable(data.frame(Comparison = gradeTukeyT$contrast,
+                 Difference = round(gradeTukeyT$estimate, 3),
+                 Lower = round(gradeTukeyT$lower.CL, 3),
+                 Upper = round(gradeTukeyT$upper.CL, 3),
+                 p = round(gradeTukeyT$p.value, 4)),
+      booktabs = TRUE, row.names = FALSE,
+      col.names = c("Comparison", "Difference", "Lower", "Upper", "Tukey p-value"),
+      caption = "\\label{tab:tukeyTgrade} Tukey simultaneous 95\\% confidence intervals for the grade main effects, transformed rebound height. A p-value of 0 means p < 0.0001.")
+
+kable(data.frame(Comparison = tempTukeyT$contrast,
+                 Difference = round(tempTukeyT$estimate, 3),
+                 Lower = round(tempTukeyT$lower.CL, 3),
+                 Upper = round(tempTukeyT$upper.CL, 3),
+                 p = round(tempTukeyT$p.value, 4)),
+      booktabs = TRUE, row.names = FALSE,
+      col.names = c("Comparison", "Difference", "Lower", "Upper", "Tukey p-value"),
+      caption = "\\label{tab:tukeyTtemp} Tukey simultaneous 95\\% confidence intervals for the temperature main effects, transformed rebound height. A p-value of 0 means p < 0.0001.")
+```
+
+\newpage
+
+# Appendix B
+
+## Data
+
+```{r printData}
+kable(squash[, 1:9], booktabs = TRUE, longtable = TRUE, row.names = FALSE,
+      col.names = c("Run", "Date", "Time", "Ball", "Grade", "Temp",
+                    "Target temp", "Surface temp", "Height (in)"),
+      caption = "Full data, in run order. Temperatures are in degrees C.") %>%
+  kableExtra::kable_styling(font_size = 10, latex_options = "repeat_header")
+```
+
+## R code
+
+```{r allCode, ref.label = setdiff(knitr::all_labels(), "allCode"), echo = TRUE, eval = FALSE}
+```
